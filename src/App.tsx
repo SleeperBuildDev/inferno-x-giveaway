@@ -127,9 +127,14 @@ export function App() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Sync SoundEngine subscription
+  // Sync SoundEngine subscription & initialize smart looping BGM autoplay
   useEffect(() => {
-    return soundEngine.subscribe(setSoundEnabled);
+    const unsub = soundEngine.subscribe(setSoundEnabled);
+    const cleanupAutoplay = soundEngine.initAutoplay();
+    return () => {
+      cleanupAutoplay();
+      unsub();
+    };
   }, []);
 
   // Sync authoritative server time offset on mount and every 60s

@@ -142,6 +142,7 @@ export function HeaderBar({
           <div className="relative">
             <button
               type="button"
+              data-sound-toggle="true"
               onClick={() => {
                 setShowSoundHint(false);
                 onToggleSound();

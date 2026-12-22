@@ -1,16 +1,47 @@
 /**
- * INFERNO X Procedural Web Audio Synthesizer
- * Zero external MP3 dependencies. Starts muted to respect mobile/Telegram WebView autoplay policy.
+ * INFERNO X Audio Engine
+ * - Looping low-volume BGM track (`assets/bgm-dixie-phonk.mp3`) with stage volume swells,
+ *   impact ducking on 1v1 Ball Crashes, smart mobile autoplay/first-tap unlock, and visibility pause.
+ * - Pure Web Audio API one-shot SFX (comet join, hyperdrive ticks, 10..1 bass/sonar,
+ *   1v1 ball crash shatter, winner fanfare). No synthetic drone pad so zero clash with BGM!
  */
+
+export type AudioStage =
+  | 'calm'
+  | 'ignition'
+  | 'hyperdrive'
+  | 'final10'
+  | 'roulette'
+  | 'crowned';
+
+const BGM_ELEMENT_ID = 'inferno-x-bgm-audio';
+
+const STAGE_BGM_VOLUME: Record<AudioStage, number> = {
+  calm: 0.16,
+  ignition: 0.16,
+  hyperdrive: 0.22,
+  final10: 0.22,
+  roulette: 0.22,
+  crowned: 0.15,
+};
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private padGain: GainNode | null = null;
-  private padOscs: OscillatorNode[] = [];
-  private padFilter: BiquadFilterNode | null = null;
+  private bgmAudio: HTMLAudioElement | null = null;
+
   private enabled = false;
+  private userMuted = false;
+  private currentStage: AudioStage = 'calm';
+
+  private volumeRampRaf: number | null = null;
+  private duckRestoreTimer: number | null = null;
   private listeners = new Set<(enabled: boolean) => void>();
+
+  // Lifecycle handlers (ensures zero duplicate listeners across HMR / StrictMode)
+  private unlockCleanup: (() => void) | null = null;
+  private visibilityCleanup: (() => void) | null = null;
+  private initializedRefCount = 0;
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -30,6 +61,42 @@ class SoundEngine {
     }
   }
 
+  private getBgmUrl(): string {
+    const base = import.meta.env.BASE_URL || '/';
+    return `${base}assets/bgm-dixie-phonk.mp3`;
+  }
+
+  private ensureBgmAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+
+    if (this.bgmAudio && document.contains(this.bgmAudio)) {
+      return this.bgmAudio;
+    }
+
+    const existing = document.getElementById(BGM_ELEMENT_ID) as HTMLAudioElement | null;
+    if (existing) {
+      this.bgmAudio = existing;
+      this.bgmAudio.loop = true;
+      this.bgmAudio.preload = 'auto';
+      return this.bgmAudio;
+    }
+
+    const audio = document.createElement('audio');
+    audio.id = BGM_ELEMENT_ID;
+    audio.setAttribute('data-role', 'inferno-bgm');
+    audio.src = this.getBgmUrl();
+    audio.loop = true;
+    audio.preload = 'auto';
+    audio.volume = STAGE_BGM_VOLUME[this.currentStage];
+    audio.muted = false;
+    audio.setAttribute('playsinline', '');
+    audio.style.display = 'none';
+    document.body.appendChild(audio);
+
+    this.bgmAudio = audio;
+    return audio;
+  }
+
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     const AudioCtx =
@@ -46,127 +113,298 @@ class SoundEngine {
     return this.ctx;
   }
 
-  public async setEnabled(next: boolean): Promise<boolean> {
-    if (next === this.enabled) return this.enabled;
+  private cancelVolumeRamp(): void {
+    if (this.volumeRampRaf !== null) {
+      window.cancelAnimationFrame(this.volumeRampRaf);
+      this.volumeRampRaf = null;
+    }
+  }
 
-    if (next) {
+  private rampBgmVolume(targetVol: number, durationMs = 420): void {
+    const audio = this.bgmAudio;
+    if (!audio || typeof window === 'undefined') return;
+    this.cancelVolumeRamp();
+
+    const clampedTarget = Math.max(0, Math.min(0.25, targetVol));
+    const startVol = audio.volume;
+    if (durationMs <= 16 || Math.abs(clampedTarget - startVol) < 0.003) {
+      audio.volume = clampedTarget;
+      return;
+    }
+
+    const startTime = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      audio.volume = Math.max(0, Math.min(0.25, startVol + (clampedTarget - startVol) * eased));
+      if (t < 1) {
+        this.volumeRampRaf = window.requestAnimationFrame(tick);
+      } else {
+        this.volumeRampRaf = null;
+      }
+    };
+    this.volumeRampRaf = window.requestAnimationFrame(tick);
+  }
+
+  private duckBgmForImpact(isFinal: boolean): void {
+    if (!this.bgmAudio || !this.enabled) return;
+    if (this.duckRestoreTimer !== null) {
+      window.clearTimeout(this.duckRestoreTimer);
+      this.duckRestoreTimer = null;
+    }
+
+    const duckVol = isFinal ? 0.06 : 0.09;
+    this.rampBgmVolume(duckVol, 55);
+
+    this.duckRestoreTimer = window.setTimeout(() => {
+      this.duckRestoreTimer = null;
+      if (this.enabled && !this.userMuted) {
+        this.rampBgmVolume(STAGE_BGM_VOLUME[this.currentStage], 520);
+      }
+    }, isFinal ? 560 : 300);
+  }
+
+  private clearUnlockListeners(): void {
+    if (this.unlockCleanup) {
+      this.unlockCleanup();
+      this.unlockCleanup = null;
+    }
+  }
+
+  private attachUnlockListeners(): void {
+    if (typeof window === 'undefined' || this.unlockCleanup || this.userMuted || this.enabled) {
+      return;
+    }
+
+    const onFirstPointerDown = (ev: PointerEvent) => {
+      if (this.userMuted || this.enabled) {
+        this.clearUnlockListeners();
+        return;
+      }
+      // Avoid double-toggle when the user's very first tap is directly on the Header Sound button
+      const target = ev.target as Element | null;
+      if (target?.closest?.('[data-sound-toggle="true"]')) {
+        return;
+      }
+      this.clearUnlockListeners();
+      void this.startAudioEngine(false);
+    };
+
+    const onFirstKeyDown = () => {
+      if (this.userMuted || this.enabled) {
+        this.clearUnlockListeners();
+        return;
+      }
+      this.clearUnlockListeners();
+      void this.startAudioEngine(false);
+    };
+
+    window.addEventListener('pointerdown', onFirstPointerDown, { capture: true, passive: true });
+    window.addEventListener('keydown', onFirstKeyDown, { capture: true, passive: true });
+
+    this.unlockCleanup = () => {
+      window.removeEventListener('pointerdown', onFirstPointerDown, { capture: true });
+      window.removeEventListener('keydown', onFirstKeyDown, { capture: true });
+    };
+  }
+
+  private attachVisibilityHandler(): void {
+    if (typeof document === 'undefined' || this.visibilityCleanup) return;
+
+    const onVisibilityChange = () => {
+      const audio = this.bgmAudio;
+      if (!audio) return;
+      if (document.hidden) {
+        if (!audio.paused) {
+          audio.pause();
+        }
+      } else if (this.enabled && !this.userMuted) {
+        audio.muted = false;
+        audio.volume = STAGE_BGM_VOLUME[this.currentStage];
+        void audio.play().catch(() => {
+          // If browser requires fresh gesture after backgrounding, wait cleanly
+        });
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    this.visibilityCleanup = () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }
+
+  /**
+   * Initialize smart autoplay + visibility lifecycle (call once in App.tsx mount effect).
+   * Attempts low-volume playback immediately; if blocked by autoplay policy, starts on
+   * the user's very first pointer/key interaction unless they explicitly muted.
+   */
+  public initAutoplay(): () => void {
+    this.initializedRefCount += 1;
+    this.ensureBgmAudio();
+    this.attachVisibilityHandler();
+
+    if (!this.userMuted && !this.enabled) {
+      void this.tryAutoplayOnMount();
+    }
+
+    return () => {
+      this.initializedRefCount = Math.max(0, this.initializedRefCount - 1);
+      if (this.initializedRefCount === 0) {
+        this.clearUnlockListeners();
+        if (this.visibilityCleanup) {
+          this.visibilityCleanup();
+          this.visibilityCleanup = null;
+        }
+        if (this.duckRestoreTimer !== null) {
+          window.clearTimeout(this.duckRestoreTimer);
+          this.duckRestoreTimer = null;
+        }
+        this.cancelVolumeRamp();
+        if (this.bgmAudio && !this.bgmAudio.paused) {
+          this.bgmAudio.pause();
+        }
+      }
+    };
+  }
+
+  private async tryAutoplayOnMount(): Promise<void> {
+    if (this.userMuted || this.enabled || typeof document === 'undefined' || document.hidden) {
+      if (!this.userMuted && !this.enabled) {
+        this.attachUnlockListeners();
+      }
+      return;
+    }
+
+    const audio = this.ensureBgmAudio();
+    if (!audio) return;
+
+    // Arm unlock listeners immediately so even an instant tap before play() settles unlocks cleanly
+    this.attachUnlockListeners();
+
+    audio.muted = false;
+    audio.loop = true;
+    audio.volume = STAGE_BGM_VOLUME[this.currentStage];
+
+    try {
+      await audio.play();
+      // Autoplay succeeded!
+      if (this.userMuted) {
+        audio.pause();
+        return;
+      }
       const ctx = this.ensureContext();
-      if (!ctx || !this.masterGain) return false;
+      if (ctx && this.masterGain) {
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+        const now = ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(0.65, now, 0.08);
+      }
+      this.enabled = true;
+      this.clearUnlockListeners();
+      this.emit();
+    } catch {
+      // Blocked by autoplay policy — only keep muted state if a user gesture didn't already unlock it
+      if (!this.enabled && !this.userMuted && audio.paused) {
+        this.enabled = false;
+        this.emit();
+        this.attachUnlockListeners();
+      }
+    }
+  }
+
+  private async startAudioEngine(playConfirmTone: boolean): Promise<boolean> {
+    this.userMuted = false;
+    this.clearUnlockListeners();
+
+    const audio = this.ensureBgmAudio();
+    const ctx = this.ensureContext();
+
+    if (ctx && this.masterGain) {
       try {
         if (ctx.state === 'suspended') {
           await ctx.resume();
         }
-      } catch {
-        return false;
-      }
-      this.enabled = true;
-      const now = ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(0.65, now, 0.08);
-      this.startCosmicPad();
-      this.playSoftConfirm();
-    } else {
-      this.enabled = false;
-      if (this.ctx && this.masterGain) {
-        const now = this.ctx.currentTime;
+        const now = ctx.currentTime;
         this.masterGain.gain.cancelScheduledValues(now);
-        this.masterGain.gain.setTargetAtTime(0.0001, now, 0.06);
+        this.masterGain.gain.setTargetAtTime(0.65, now, 0.08);
+      } catch {
+        // Continue with HTMLAudio BGM even if WebAudio resume is constrained
       }
-      this.stopCosmicPad();
+    }
+
+    let bgmStarted = false;
+    if (audio) {
+      audio.loop = true;
+      audio.muted = false;
+      audio.volume = STAGE_BGM_VOLUME[this.currentStage];
+      try {
+        await audio.play();
+        bgmStarted = true;
+      } catch {
+        bgmStarted = false;
+      }
+    }
+
+    if (bgmStarted || (ctx && ctx.state === 'running')) {
+      this.enabled = true;
+      if (playConfirmTone) {
+        this.playSoftConfirm();
+      }
+      this.emit();
+      return true;
+    }
+
+    this.enabled = false;
+    this.emit();
+    this.attachUnlockListeners();
+    return false;
+  }
+
+  public async setEnabled(next: boolean): Promise<boolean> {
+    if (next) {
+      return this.startAudioEngine(true);
+    }
+
+    // Explicit mute: disable BOTH BGM and Web Audio SFX and prevent first-tap re-enable
+    this.userMuted = true;
+    this.enabled = false;
+    this.clearUnlockListeners();
+
+    if (this.duckRestoreTimer !== null) {
+      window.clearTimeout(this.duckRestoreTimer);
+      this.duckRestoreTimer = null;
+    }
+    this.cancelVolumeRamp();
+
+    if (this.bgmAudio) {
+      this.bgmAudio.muted = true;
+      if (!this.bgmAudio.paused) {
+        this.bgmAudio.pause();
+      }
+    }
+
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.06);
     }
 
     this.emit();
-    return this.enabled;
+    return false;
   }
 
   public async toggle(): Promise<boolean> {
     return this.setEnabled(!this.enabled);
   }
 
-  private startCosmicPad(): void {
-    if (!this.ctx || !this.masterGain || this.padOscs.length > 0) return;
-    const now = this.ctx.currentTime;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(240, now);
-    filter.Q.setValueAtTime(1.2, now);
-
-    const padGain = this.ctx.createGain();
-    padGain.gain.setValueAtTime(0.0001, now);
-    padGain.gain.linearRampToValueAtTime(0.075, now + 1.4);
-
-    filter.connect(padGain);
-    padGain.connect(this.masterGain);
-
-    // Warm D-minor/fifth cosmic drone (D2, A2, F#3 detuned softly)
-    const freqs = [73.42, 110.0, 146.83];
-    const types: OscillatorType[] = ['sine', 'triangle', 'sine'];
-    const detunes = [-4, 0, 5];
-
-    this.padOscs = freqs.map((freq, idx) => {
-      const osc = this.ctx!.createOscillator();
-      osc.type = types[idx];
-      osc.frequency.setValueAtTime(freq, now);
-      osc.detune.setValueAtTime(detunes[idx], now);
-      osc.connect(filter);
-      osc.start(now);
-      return osc;
-    });
-
-    this.padFilter = filter;
-    this.padGain = padGain;
-  }
-
-  private stopCosmicPad(): void {
-    if (!this.ctx || this.padOscs.length === 0) return;
-    const now = this.ctx.currentTime;
-    const oldOscs = this.padOscs;
-    const oldGain = this.padGain;
-    this.padOscs = [];
-    this.padGain = null;
-    this.padFilter = null;
-
-    if (oldGain) {
-      oldGain.gain.cancelScheduledValues(now);
-      oldGain.gain.setTargetAtTime(0.0001, now, 0.12);
-    }
-
-    window.setTimeout(() => {
-      for (const osc of oldOscs) {
-        try {
-          osc.stop();
-          osc.disconnect();
-        } catch {
-          // ignore already stopped
-        }
-      }
-      oldGain?.disconnect();
-    }, 350);
-  }
-
-  /** Shift ambient cosmic pad filter tension with countdown stage */
-  public setPadEnergy(level: 'calm' | 'ignition' | 'hyperdrive' | 'final10' | 'roulette' | 'crowned'): void {
-    if (!this.ctx || !this.padFilter || !this.padGain || !this.enabled) return;
-    const now = this.ctx.currentTime;
-    const freqMap: Record<typeof level, number> = {
-      calm: 220,
-      ignition: 340,
-      hyperdrive: 540,
-      final10: 780,
-      roulette: 960,
-      crowned: 420,
-    };
-    const gainMap: Record<typeof level, number> = {
-      calm: 0.065,
-      ignition: 0.085,
-      hyperdrive: 0.105,
-      final10: 0.12,
-      roulette: 0.11,
-      crowned: 0.08,
-    };
-    this.padFilter.frequency.setTargetAtTime(freqMap[level], now, 0.35);
-    this.padGain.gain.setTargetAtTime(gainMap[level], now, 0.35);
+  /** Smoothly adjusts BGM energy volume across giveaway stages (calm/ignition -> hyperdrive/battle -> crowned) */
+  public setPadEnergy(level: AudioStage): void {
+    this.currentStage = level;
+    if (!this.bgmAudio || !this.enabled || this.userMuted) return;
+    if (this.duckRestoreTimer !== null) return;
+    this.rampBgmVolume(STAGE_BGM_VOLUME[level], 650);
   }
 
   private playSoftConfirm(): void {
@@ -193,7 +431,6 @@ class SoundEngine {
     if (!this.ctx || !this.masterGain || !this.enabled) return;
     const now = this.ctx.currentTime;
 
-    // 1. Filtered noise whoosh sweep
     const bufferLen = Math.floor(this.ctx.sampleRate * 0.45);
     const noiseBuffer = this.ctx.createBuffer(1, bufferLen, this.ctx.sampleRate);
     const data = noiseBuffer.getChannelData(0);
@@ -221,7 +458,6 @@ class SoundEngine {
     noiseGain.connect(this.masterGain);
     noise.start(now);
 
-    // 2. Twin harmonic chime (D5 -> A5)
     const chimeNotes = [587.33, 880.0];
     chimeNotes.forEach((freq, idx) => {
       if (!this.ctx || !this.masterGain) return;
@@ -268,7 +504,6 @@ class SoundEngine {
     const now = this.ctx.currentTime;
     const intensity = 1 + (10 - Math.max(1, Math.min(10, second))) * 0.06;
 
-    // Sub-bass cinematic boom
     const sub = this.ctx.createOscillator();
     const subGain = this.ctx.createGain();
     sub.type = 'sine';
@@ -284,7 +519,6 @@ class SoundEngine {
     sub.start(now);
     sub.stop(now + 0.45);
 
-    // Metallic gold sonar ping (pitch climbs from 10 down to 1)
     const pingFreq = 440 + (10 - Math.max(1, Math.min(10, second))) * 52;
     const ping = this.ctx.createOscillator();
     const pingGain = this.ctx.createGain();
@@ -306,7 +540,6 @@ class SoundEngine {
     if (!this.ctx || !this.masterGain || !this.enabled) return;
     const now = this.ctx.currentTime;
 
-    // 1. Rising cosmic sweep
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
@@ -329,7 +562,6 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 1.2);
 
-    // 2. Crisp crystalline lock chord at peak
     [587.33, 880.0, 1174.66].forEach((freq, idx) => {
       if (!this.ctx || !this.masterGain) return;
       const start = now + 0.85 + idx * 0.045;
@@ -367,9 +599,12 @@ class SoundEngine {
     osc.stop(now + 0.12);
   }
 
-  /** Punchy 1v1 Ball Clash impact: sub-bass thump + metallic clash + glass/ember shatter crackle */
+  /** Punchy 1v1 Ball Clash impact + brief BGM ducking so crash SFX punch cleanly */
   public playBallCrash(isFinal = false): void {
-    if (!this.ctx || !this.masterGain || !this.enabled) return;
+    if (!this.enabled) return;
+    this.duckBgmForImpact(isFinal);
+
+    if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     const boost = isFinal ? 1.38 : 1.0;
 
@@ -417,7 +652,6 @@ class SoundEngine {
     for (let i = 0; i < bufferLen; i++) {
       const progress = i / bufferLen;
       const env = Math.pow(1 - progress, 1.8);
-      // Granular crackle spikes for crisp shard shatter texture
       const crackle = Math.random() > 0.68 ? 1.0 : 0.25;
       data[i] = (Math.random() * 2 - 1) * env * crackle;
     }
@@ -442,7 +676,7 @@ class SoundEngine {
     noise.start(now);
   }
 
-  /** Crisp roulette spotlight tick; progress 0..1 shifts pitch upward toward lock */
+  /** Crisp roulette tick */
   public playRouletteTick(progress = 0): void {
     if (!this.ctx || !this.masterGain || !this.enabled) return;
     const now = this.ctx.currentTime;
@@ -467,10 +701,12 @@ class SoundEngine {
 
   /** Radiant harmonic gold fanfare chord + supernova impact on winner coronation */
   public playWinnerFanfare(): void {
-    if (!this.ctx || !this.masterGain || !this.enabled) return;
+    if (!this.enabled) return;
+    this.duckBgmForImpact(true);
+
+    if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
-    // 1. Supernova low impact
     const boom = this.ctx.createOscillator();
     const boomGain = this.ctx.createGain();
     boom.type = 'sine';
@@ -484,7 +720,6 @@ class SoundEngine {
     boom.start(now);
     boom.stop(now + 0.9);
 
-    // 2. Heroic rising gold chord (D4, F#4, A4, D5, F#5, A5)
     const chord = [293.66, 369.99, 440.0, 587.33, 739.99, 880.0];
     chord.forEach((freq, i) => {
       if (!this.ctx || !this.masterGain) return;
