@@ -1,0 +1,5 @@
+allowBuilds:
+  esbuild: true
+  "@tailwindcss/oxide": true
+  "@firebase/util": true
+  protobufjs: true

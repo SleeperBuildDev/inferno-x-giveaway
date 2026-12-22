@@ -1,0 +1,315 @@
+@import "tailwindcss";
+
+/* ============================================================================
+   INFERNO X — Self-Hosted Myanmar Fonts
+   (Runtime base-path mirror is also ensured in src/main.tsx for GitHub Pages)
+   ============================================================================ */
+@font-face {
+  font-family: 'MyanmarSquare';
+  src: url('/inferno-x-giveaway/fonts/myanmarsquare.woff2') format('woff2');
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'MyanmarPhetsot';
+  src: url('/inferno-x-giveaway/fonts/myanmarphetsot.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Pyidaungsu';
+  src: url('/inferno-x-giveaway/fonts/pyidaungsu.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ============================================================================
+   INFERNO X Design Tokens (Tailwind v4 @theme + CSS Custom Properties)
+   ============================================================================ */
+@theme {
+  --color-void: #050507;
+  --color-surface: #0C0D12;
+  --color-surface-raised: #13151E;
+  --color-gold: #FFE11A;
+  --color-amber: #FFB800;
+  --color-ember: #FF6B00;
+  --color-ink: #FFFFFF;
+  --color-ink-muted: #9CA3AF;
+
+  --font-display: 'Chakra Petch', 'Space Grotesk', system-ui, sans-serif;
+  --font-sans: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --color-void: #050507;
+  --color-surface: #0C0D12;
+  --color-surface-raised: #13151E;
+  --color-glass: rgba(12, 13, 18, 0.72);
+  --color-glass-strong: rgba(10, 11, 16, 0.86);
+  --color-hairline-gold: rgba(255, 225, 26, 0.22);
+  --color-hairline-subtle: rgba(255, 255, 255, 0.10);
+  --color-gold: #FFE11A;
+  --color-amber: #FFB800;
+  --color-ember: #FF6B00;
+  --color-ink: #FFFFFF;
+  --color-ink-muted: #9CA3AF;
+  color-scheme: dark;
+}
+
+/* ============================================================================
+   Base Viewport & Anti-Overflow Rules (Mobile-First 390x844 Telegram WebView)
+   ============================================================================ */
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  max-width: 100vw;
+  margin: 0;
+  padding: 0;
+  background-color: #050507;
+  color: #FFFFFF;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+}
+
+/* ============================================================================
+   CRITICAL BURMESE TYPOGRAPHY OVERRIDES
+   - Zero letter-spacing on ALL Burmese text to preserve Myanmar conjuncts
+   - Generous line-height: 1.55 on headings, 1.8 on body copy
+   - Never clip stacked Myanmar glyphs
+   ============================================================================ */
+[data-lang='my'],
+[data-lang='my'] body {
+  font-family: 'Pyidaungsu', 'Space Grotesk', sans-serif;
+  letter-spacing: 0 !important;
+  line-height: 1.8;
+}
+
+[data-lang='my'] * {
+  letter-spacing: 0 !important;
+}
+
+[data-lang='my'] .font-display,
+[data-lang='my'] h1,
+[data-lang='my'] h2,
+[data-lang='my'] h3 {
+  font-family: 'MyanmarSquare', 'Pyidaungsu', sans-serif;
+  line-height: 1.55;
+  letter-spacing: 0 !important;
+}
+
+[data-lang='my'] .font-my-accent {
+  font-family: 'MyanmarPhetsot', 'Pyidaungsu', sans-serif;
+  line-height: 1.65;
+  letter-spacing: 0 !important;
+}
+
+[data-lang='my'] p,
+[data-lang='my'] span,
+[data-lang='my'] label,
+[data-lang='my'] button,
+[data-lang='my'] input {
+  line-height: 1.65;
+}
+
+/* Keep brand mark and tabular countdown digits crisp in mono/display even in MY mode */
+[data-lang='my'] .brand-latin {
+  font-family: 'Chakra Petch', sans-serif;
+  line-height: 1.15;
+}
+
+[data-lang='my'] .font-mono-keep {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.tabular-nums-strict {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+/* ============================================================================
+   Architectural Obsidian Frosted Surfaces
+   ============================================================================ */
+.inferno-glass {
+  background: rgba(12, 13, 18, 0.72);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(255, 225, 26, 0.22);
+  box-shadow:
+    0 12px 40px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 225, 26, 0.14);
+}
+
+.inferno-glass-strong {
+  background: rgba(10, 11, 16, 0.86);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  border: 1px solid rgba(255, 225, 26, 0.26);
+  box-shadow:
+    0 18px 56px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 225, 26, 0.18);
+}
+
+.inferno-gold-btn {
+  background: linear-gradient(135deg, #FFE11A 0%, #FFB800 100%);
+  color: #050507;
+  box-shadow:
+    0 0 24px rgba(255, 225, 26, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease,
+    filter 180ms ease;
+}
+
+.inferno-gold-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    0 0 32px rgba(255, 225, 26, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.inferno-gold-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.inferno-gold-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* ============================================================================
+   Accessible Focus Rings
+   ============================================================================ */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid #FFE11A;
+  outline-offset: 2px;
+}
+
+/* ============================================================================
+   Custom Keyframes & Stage Escalation
+   ============================================================================ */
+@keyframes infernoPulseBorder {
+  0%, 100% {
+    box-shadow:
+      0 0 18px rgba(255, 184, 0, 0.22),
+      inset 0 1px 0 rgba(255, 225, 26, 0.24);
+  }
+  50% {
+    box-shadow:
+      0 0 34px rgba(255, 225, 26, 0.46),
+      inset 0 1px 0 rgba(255, 225, 26, 0.42);
+  }
+}
+
+@keyframes infernoShimmerSweep {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+@keyframes entrantPop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.12);
+    border-color: rgba(255, 225, 26, 0.85);
+    box-shadow: 0 0 20px rgba(255, 225, 26, 0.45);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes crownFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.animate-hyperdrive-glow {
+  animation: infernoPulseBorder 1.1s ease-in-out infinite;
+}
+
+.animate-entrant-pop {
+  animation: entrantPop 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-crown-float {
+  animation: crownFloat 2.8s ease-in-out infinite;
+}
+
+.shimmer-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 225, 26, 0.22),
+    transparent
+  );
+  animation: infernoShimmerSweep 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Custom sleek dark scrollbar inside drawers/modals */
+.inferno-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.inferno-scroll::-webkit-scrollbar-track {
+  background: rgba(12, 13, 18, 0.6);
+}
+
+.inferno-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 225, 26, 0.28);
+  border-radius: 9999px;
+}
+
+.inferno-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 225, 26, 0.48);
+}
+
+/* Reduced motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  .animate-hyperdrive-glow,
+  .animate-entrant-pop,
+  .animate-crown-float,
+  .shimmer-sweep::after {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

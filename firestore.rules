@@ -1,0 +1,321 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — INFERNO X 12-Month Telegram Premium Giveaway
+// Project: pyinnyar-inarr-live (Firebase Spark Free Tier — Zero Cloud Functions)
+// Isolated Namespace Prefix: inferno_x_*
+// ===============================================================
+//
+// Collection: inferno_x_admins
+// Document ID: {uid} (Firebase Auth UID — provisioned ONLY via Firebase Console / Admin SDK)
+// Fields:
+//   - Any metadata fields (managed strictly out-of-band; client writes completely forbidden)
+// Access:
+//   - read: authenticated user reading their own inferno_x_admins/{uid} doc only
+//   - write: forbidden for all clients
+// Note: Primary organizer UID 'ikCVOsptcUPNH7jeVGzjNtgAMEg1' is also bootstrapped in isAdmin().
+//
+// Collection: inferno_x_config
+// Document ID: giveaway (singleton document at inferno_x_config/giveaway)
+// Fields:
+//   - targetDrawAtMs: number (required, > 0 && <= 4102444800000) - draw epoch timestamp in ms
+//   - cutoffSeconds: number (required, >= 0 && <= 2592000) - entry lock window before draw
+//   - cutoffAt: timestamp (required) - authoritative server cutoff timestamp
+//   - passcodeEnabled: bool (required) - whether group passcode gate is active
+//   - passcodeHash: string | null (required, null or 64-char lowercase SHA-256 hex)
+//   - prizeTitleEn: string (required, 1..160 chars) - English prize title
+//   - prizeTitleMy: string (required, 1..240 chars) - Myanmar prize title
+//   - groupName: string (required, 1..100 chars) - Telegram group display name
+//   - isDemoMode: bool (required) - demo mode indicator
+//   - disqualifiedUsernames: list (optional, size <= 500) - excluded usernames for deterministic re-draw
+//   - rejectedPremiumUsernames: list (optional, size <= 1000) - rejected Premium accounts blocked from re-entry
+//   - requireMiniApp: bool (optional) - whether Telegram Mini App context is required
+//   - updatedAt: timestamp (optional) - last admin update server timestamp
+// Access:
+//   - read: public (powers live countdown HUD, cutoff state, and draw config)
+//   - create, update: admin only, validated via isValidGiveawayConfig()
+//   - delete: forbidden
+//
+// Collection: inferno_x_entries
+// Document ID: {username} (canonical lowercase Telegram username: ^[a-z][a-z0-9_]{4,31}$, no __, no trailing _)
+// Fields (all immutable after creation):
+//   - username: string (required, == docId, canonical Telegram username)
+//   - display: string (required, == '@' + username)
+//   - telegramUrl: string (required, == 'https://t.me/' + username)
+//   - createdAt: timestamp (required, == request.time via serverTimestamp())
+//   - deviceHash: string (required, 64-char lowercase SHA-256 hex)
+//   - orbitSeed: number (required, >= 0 && < 1) - deterministic 3D orbital placement seed
+//   - passcodeHash: string (optional; required & must match config.passcodeHash when passcodeEnabled == true; 64-char lowercase SHA-256 hex)
+// Access:
+//   - read: public (powers the live 3D solar system; contains no PII)
+//   - create: public BEFORE inferno_x_config/giveaway.cutoffAt, not in rejectedPremiumUsernames,
+//             atomically coupled in a 2-doc WriteBatch with inferno_x_devices/{deviceHash}
+//   - update: forbidden (entries are strictly immutable)
+//   - delete: admin only
+//
+// Collection: inferno_x_devices
+// Document ID: {deviceHash} (64-char lowercase SHA-256 hex)
+// Fields (all immutable after creation):
+//   - deviceHash: string (required, == docId, 64-char lowercase SHA-256 hex)
+//   - username: string (required, canonical Telegram username)
+//   - createdAt: timestamp (required, == request.time via serverTimestamp())
+// Access:
+//   - get: public (allows returning device to look up only its own hash for Locked Entry Ticket)
+//   - list: admin only (never expose full device hash list publicly)
+//   - create: public, atomically coupled in a 2-doc WriteBatch with inferno_x_entries/{username}
+//   - update: forbidden (device locks are strictly immutable)
+//   - delete: admin only (used to unlock a device when a Premium entry is rejected or removed)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the requester is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user matches the target UID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user is the bootstrapped organizer UID or a Console-provisioned admin
+    // Cost: 0 doc reads for primary organizer UID; 1 cached doc read for secondary inferno_x_admins/{uid}
+    function isAdmin() {
+      return isAuthenticated() &&
+        (request.auth.uid == 'ikCVOsptcUPNH7jeVGzjNtgAMEg1' ||
+          exists(/databases/$(database)/documents/inferno_x_admins/$(request.auth.uid)));
+    }
+
+    // Verify all required keys exist on the incoming document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Enforce strict schema whitelist (blocks schema pollution / extra fields)
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate bounded non-empty string (blocks 1MB resource exhaustion / DoS)
+    function isValidBoundedString(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    // Canonical lowercase Telegram username rules (RE2-safe, matches src/lib/username.ts):
+    // - 5 to 32 chars, starts with a-z, contains only a-z, 0-9, _
+    // - no consecutive underscores (__), no trailing underscore (_)
+    function isValidTelegramUsername(u) {
+      return u is string &&
+        u.matches('^[a-z][a-z0-9_]{4,31}$') &&
+        !u.matches('.*__.*') &&
+        !u.matches('.*_$');
+    }
+
+    // Exact 64-character lowercase SHA-256 hex digest (blocks malformed IDs & oversized strings)
+    function isValidSha256Hex(h) {
+      return h is string && h.matches('^[a-f0-9]{64}$');
+    }
+
+    // ===============================================================
+    // Domain Validators (Validator Function Pattern)
+    // ===============================================================
+
+    // Validate inferno_x_config/giveaway schema on BOTH create and update (incl. merge updates)
+    function isValidGiveawayConfig(data) {
+      return hasOnlyAllowedFields([
+          'targetDrawAtMs',
+          'cutoffSeconds',
+          'cutoffAt',
+          'passcodeEnabled',
+          'passcodeHash',
+          'prizeTitleEn',
+          'prizeTitleMy',
+          'groupName',
+          'isDemoMode',
+          'disqualifiedUsernames',
+          'rejectedPremiumUsernames',
+          'requireMiniApp',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'targetDrawAtMs',
+          'cutoffSeconds',
+          'cutoffAt',
+          'passcodeEnabled',
+          'passcodeHash',
+          'prizeTitleEn',
+          'prizeTitleMy',
+          'groupName',
+          'isDemoMode'
+        ]) &&
+        data.targetDrawAtMs is number &&
+        data.targetDrawAtMs > 0 &&
+        data.targetDrawAtMs <= 4102444800000 &&
+        data.cutoffSeconds is number &&
+        data.cutoffSeconds >= 0 &&
+        data.cutoffSeconds <= 2592000 &&
+        data.cutoffAt is timestamp &&
+        data.passcodeEnabled is bool &&
+        (data.passcodeHash == null || isValidSha256Hex(data.passcodeHash)) &&
+        isValidBoundedString(data.prizeTitleEn, 1, 160) &&
+        isValidBoundedString(data.prizeTitleMy, 1, 240) &&
+        isValidBoundedString(data.groupName, 1, 100) &&
+        data.isDemoMode is bool &&
+        (!('disqualifiedUsernames' in data) || (
+          data.disqualifiedUsernames is list &&
+          data.disqualifiedUsernames.size() <= 500
+        )) &&
+        (!('rejectedPremiumUsernames' in data) || (
+          data.rejectedPremiumUsernames is list &&
+          data.rejectedPremiumUsernames.size() <= 1000
+        )) &&
+        (!('requireMiniApp' in data) || data.requireMiniApp is bool) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    // Validate inferno_x_entries/{username} schema and exact field invariants (0 doc accesses)
+    function isValidEntry(username, data) {
+      return isValidTelegramUsername(username) &&
+        hasOnlyAllowedFields([
+          'username',
+          'display',
+          'telegramUrl',
+          'createdAt',
+          'deviceHash',
+          'orbitSeed',
+          'passcodeHash'
+        ]) &&
+        hasRequiredFields([
+          'username',
+          'display',
+          'telegramUrl',
+          'createdAt',
+          'deviceHash',
+          'orbitSeed'
+        ]) &&
+        data.username is string &&
+        data.username == username &&
+        data.display is string &&
+        data.display == '@' + username &&
+        data.telegramUrl is string &&
+        data.telegramUrl == 'https://t.me/' + username &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time &&
+        isValidSha256Hex(data.deviceHash) &&
+        data.orbitSeed is number &&
+        data.orbitSeed >= 0 &&
+        data.orbitSeed < 1 &&
+        (!('passcodeHash' in data) || isValidSha256Hex(data.passcodeHash));
+    }
+
+    // Enforce server-clock cutoff, rejected-Premium username blocklist, and optional group passcode
+    // Uses the already-fetched cfg map (0 extra document reads)
+    function matchesGiveawayConfig(cfg, username, data) {
+      return 'cutoffAt' in cfg &&
+        cfg.cutoffAt is timestamp &&
+        request.time < cfg.cutoffAt &&
+        (!('rejectedPremiumUsernames' in cfg) || (
+          cfg.rejectedPremiumUsernames is list &&
+          !(username in cfg.rejectedPremiumUsernames)
+        )) &&
+        'passcodeEnabled' in cfg &&
+        cfg.passcodeEnabled is bool &&
+        (!cfg.passcodeEnabled || (
+          'passcodeHash' in cfg &&
+          cfg.passcodeHash is string &&
+          data.keys().hasAll(['passcodeHash']) &&
+          data.passcodeHash is string &&
+          data.passcodeHash == cfg.passcodeHash
+        ));
+    }
+
+    // Gate entry creation on existing inferno_x_config/giveaway (short-circuits cleanly if absent)
+    function passesGiveawayGate(username, data) {
+      return exists(/databases/$(database)/documents/inferno_x_config/giveaway) &&
+        matchesGiveawayConfig(
+          get(/databases/$(database)/documents/inferno_x_config/giveaway).data,
+          username,
+          data
+        );
+    }
+
+    // Enforce atomic 1-entry-per-device coupling: inferno_x_entries/{username} -> inferno_x_devices/{deviceHash}
+    function hasAtomicDeviceCoupling(username, deviceHash) {
+      return !exists(/databases/$(database)/documents/inferno_x_devices/$(deviceHash)) &&
+        existsAfter(/databases/$(database)/documents/inferno_x_devices/$(deviceHash)) &&
+        getAfter(/databases/$(database)/documents/inferno_x_devices/$(deviceHash)).data.username == username;
+    }
+
+    // Validate inferno_x_devices/{deviceHash} schema and exact field invariants (0 doc accesses)
+    function isValidDeviceLock(deviceHash, data) {
+      return isValidSha256Hex(deviceHash) &&
+        hasOnlyAllowedFields(['deviceHash', 'username', 'createdAt']) &&
+        hasRequiredFields(['deviceHash', 'username', 'createdAt']) &&
+        data.deviceHash is string &&
+        data.deviceHash == deviceHash &&
+        isValidTelegramUsername(data.username) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    // Enforce atomic 1-entry-per-device coupling: inferno_x_devices/{deviceHash} -> inferno_x_entries/{username}
+    function hasAtomicEntryCoupling(deviceHash, username) {
+      return existsAfter(/databases/$(database)/documents/inferno_x_entries/$(username)) &&
+        getAfter(/databases/$(database)/documents/inferno_x_entries/$(username)).data.deviceHash == deviceHash;
+    }
+
+    // ===============================================================
+    // Collection Rules (Isolated inferno_x_* Namespace)
+    // ===============================================================
+
+    // 1. Organizers / Admins Registry (Firebase Console / Admin SDK managed only)
+    match /inferno_x_admins/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // 2. Giveaway Configuration Singleton
+    match /inferno_x_config/giveaway {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidGiveawayConfig(request.resource.data);
+      allow delete: if false;
+    }
+
+    // 3. Live Public Giveaway Entries (immutable after creation)
+    // Short-circuit order validates pure schema/regex BEFORE any cross-document lookups.
+    match /inferno_x_entries/{username} {
+      allow read: if true;
+      allow create: if isValidEntry(username, request.resource.data) &&
+        !exists(/databases/$(database)/documents/inferno_x_entries/$(username)) &&
+        passesGiveawayGate(username, request.resource.data) &&
+        hasAtomicDeviceCoupling(username, request.resource.data.deviceHash);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 4. Device Hash Lock Registry (single-doc get for returning device ticket; never list publicly)
+    match /inferno_x_devices/{deviceHash} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isValidDeviceLock(deviceHash, request.resource.data) &&
+        !exists(/databases/$(database)/documents/inferno_x_devices/$(deviceHash)) &&
+        hasAtomicEntryCoupling(deviceHash, request.resource.data.username);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 5. Default Deny Everything Else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
