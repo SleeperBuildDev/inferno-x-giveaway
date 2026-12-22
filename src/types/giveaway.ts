@@ -34,13 +34,20 @@ export interface GiveawayConfig {
 
 export type BattlePhase = 'align' | 'duel' | 'clash' | 'done';
 
+export type BattleSide = 'left' | 'right';
+
 export interface BattleRound {
   roundIndex: number;
   totalRounds: number;
   champion: GiveawayEntry;
   challenger: GiveawayEntry;
+  leftFighter: GiveawayEntry;
+  rightFighter: GiveawayEntry;
   survivor: GiveawayEntry;
   eliminated: GiveawayEntry;
+  survivingSide: BattleSide;
+  incomingSide: BattleSide;
+  survivorStreak: number;
   remainingAfter: number;
   isFinal: boolean;
 }

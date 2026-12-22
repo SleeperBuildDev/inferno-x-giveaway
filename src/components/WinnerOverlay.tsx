@@ -165,10 +165,35 @@ export function WinnerOverlay({
             ),
           );
 
-    const championEliminated =
-      isClashMoment && currentRound?.eliminated.username === currentRound?.champion.username;
-    const challengerEliminated =
-      isClashMoment && currentRound?.eliminated.username === currentRound?.challenger.username;
+    const leftEliminated = isClashMoment && currentRound?.survivingSide === 'right';
+    const rightEliminated = isClashMoment && currentRound?.survivingSide === 'left';
+    const leftSurvived = isClashMoment && currentRound?.survivingSide === 'left';
+    const rightSurvived = isClashMoment && currentRound?.survivingSide === 'right';
+
+    // Determine active win-streak badge (>= 2) for left/right fighter cleanly on duel & clash
+    const prevRound =
+      currentRound && currentRound.roundIndex > 0
+        ? (drawResult?.battleRounds?.[currentRound.roundIndex - 1] ?? null)
+        : null;
+
+    let leftStreak = 0;
+    let rightStreak = 0;
+    if (currentRound) {
+      if (isClashMoment) {
+        if (currentRound.survivingSide === 'left') {
+          leftStreak = currentRound.survivorStreak;
+        } else {
+          rightStreak = currentRound.survivorStreak;
+        }
+      } else if (prevRound) {
+        const defendingSide = currentRound.incomingSide === 'right' ? 'left' : 'right';
+        if (defendingSide === 'left') {
+          leftStreak = prevRound.survivorStreak;
+        } else {
+          rightStreak = prevRound.survivorStreak;
+        }
+      }
+    }
 
     return (
       <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between">
@@ -208,7 +233,7 @@ export function WinnerOverlay({
             </div>
           )}
 
-          {/* Alignment Subtitle OR Active 1v1 VS Strip */}
+          {/* Alignment Subtitle OR Active 1v1 VS Strip (Matches 3D Left / Right Balls 1-to-1) */}
           {isAligning ? (
             <p className="mt-1.5 rounded-full bg-[#050507]/70 px-3 py-0.5 text-center text-[11.5px] sm:text-[12px] font-medium text-[#D1D5DB] backdrop-blur-sm">
               {t.winner.battleAlignSub}
@@ -222,29 +247,40 @@ export function WinnerOverlay({
                   : 'border-[#FFE11A]/35 shadow-[0_10px_30px_rgba(0,0,0,0.65)]'
               }`}
             >
-              {/* Left Fighter: Defending Champion */}
+              {/* LEFT FIGHTER (Synced 1-to-1 with 3D Left Duel Pad) */}
               <div className="flex min-w-0 items-center gap-1.5">
                 <span
                   aria-hidden="true"
                   className={`h-2 w-2 shrink-0 rounded-full transition-colors ${
-                    championEliminated
+                    leftEliminated
                       ? 'bg-[#F43F5E]/60'
-                      : isClashMoment
-                        ? 'bg-[#FFE11A] shadow-[0_0_10px_#FFE11A]'
-                        : 'bg-[#FFE11A]'
+                      : leftSurvived
+                        ? 'bg-[#FFE11A] shadow-[0_0_12px_#FFE11A]'
+                        : currentRound!.incomingSide === 'left'
+                          ? 'bg-[#FFB800]'
+                          : 'bg-[#FFE11A]'
                   }`}
                 />
                 <span
                   className={`font-mono-keep truncate text-[12px] sm:text-[14px] font-bold transition-all ${
-                    championEliminated
+                    leftEliminated
                       ? 'text-[#9CA3AF]/55 line-through'
-                      : isClashMoment
-                        ? 'text-[#FFE11A] drop-shadow-[0_0_10px_rgba(255,225,26,0.6)]'
+                      : leftSurvived
+                        ? 'text-[#FFE11A] drop-shadow-[0_0_10px_rgba(255,225,26,0.65)]'
                         : 'text-white'
                   }`}
                 >
-                  {currentRound!.champion.display}
+                  {currentRound!.leftFighter.display}
                 </span>
+                {leftStreak >= 2 && !leftEliminated && (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#FFE11A]/45 bg-[#FFB800]/20 px-1 py-0.5 font-mono-keep text-[10px] font-bold leading-none text-[#FFE11A]"
+                    title={`${leftStreak} win streak`}
+                  >
+                    <Flame className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span>{leftStreak}×</span>
+                  </span>
+                )}
               </div>
 
               {/* Center Electric Gold VS Emblem */}
@@ -256,27 +292,38 @@ export function WinnerOverlay({
                 <Zap className="h-3 w-3 text-[#FFE11A]" aria-hidden="true" />
               </div>
 
-              {/* Right Fighter: Incoming Challenger */}
+              {/* RIGHT FIGHTER (Synced 1-to-1 with 3D Right Duel Pad) */}
               <div className="flex min-w-0 items-center justify-end gap-1.5">
+                {rightStreak >= 2 && !rightEliminated && (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#FFE11A]/45 bg-[#FFB800]/20 px-1 py-0.5 font-mono-keep text-[10px] font-bold leading-none text-[#FFE11A]"
+                    title={`${rightStreak} win streak`}
+                  >
+                    <Flame className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span>{rightStreak}×</span>
+                  </span>
+                )}
                 <span
                   className={`font-mono-keep truncate text-right text-[12px] sm:text-[14px] font-bold transition-all ${
-                    challengerEliminated
+                    rightEliminated
                       ? 'text-[#9CA3AF]/55 line-through'
-                      : isClashMoment
-                        ? 'text-[#FFE11A] drop-shadow-[0_0_10px_rgba(255,225,26,0.6)]'
+                      : rightSurvived
+                        ? 'text-[#FFE11A] drop-shadow-[0_0_10px_rgba(255,225,26,0.65)]'
                         : 'text-white'
                   }`}
                 >
-                  {currentRound!.challenger.display}
+                  {currentRound!.rightFighter.display}
                 </span>
                 <span
                   aria-hidden="true"
                   className={`h-2 w-2 shrink-0 rounded-full transition-colors ${
-                    challengerEliminated
+                    rightEliminated
                       ? 'bg-[#F43F5E]/60'
-                      : isClashMoment
-                        ? 'bg-[#FFE11A] shadow-[0_0_10px_#FFE11A]'
-                        : 'bg-[#FFB800]'
+                      : rightSurvived
+                        ? 'bg-[#FFE11A] shadow-[0_0_12px_#FFE11A]'
+                        : currentRound!.incomingSide === 'right'
+                          ? 'bg-[#FFB800]'
+                          : 'bg-[#FFE11A]'
                   }`}
                 />
               </div>

@@ -771,8 +771,8 @@ export class OrbitPlanets3D {
     const round = this.battleRounds[this.battleRoundIndex];
     if (!round) return false;
     return (
-      round.champion.username.toLowerCase() === usernameLower ||
-      round.challenger.username.toLowerCase() === usernameLower
+      round.leftFighter.username.toLowerCase() === usernameLower ||
+      round.rightFighter.username.toLowerCase() === usernameLower
     );
   }
 
@@ -1231,10 +1231,7 @@ export class OrbitPlanets3D {
         const loserKey = round.eliminated.username.toLowerCase();
         const survivorKey = round.survivor.username.toLowerCase();
         this.eliminatedSet.add(loserKey);
-        this.winStreaks.set(
-          survivorKey,
-          (this.winStreaks.get(survivorKey) ?? 0) + 1
-        );
+        this.winStreaks.set(survivorKey, round.survivorStreak);
 
         const loserNode = this.planets.get(loserKey);
         const loserColor = loserNode
@@ -1392,13 +1389,13 @@ export class OrbitPlanets3D {
       this.advanceBattleStateMachine(dt, reducedMotion);
     }
 
-    // Build active battle role lookup for this frame
+    // Build active battle role lookup for this frame (exact Left vs Right sticky sides!)
     const activeRound =
       isBattle && this.battleStage !== 'align' && this.battleStage !== 'inactive'
         ? this.battleRounds[this.battleRoundIndex] ?? null
         : null;
-    const champKey = activeRound?.champion.username.toLowerCase() ?? null;
-    const challKey = activeRound?.challenger.username.toLowerCase() ?? null;
+    const leftKey = activeRound?.leftFighter.username.toLowerCase() ?? null;
+    const rightKey = activeRound?.rightFighter.username.toLowerCase() ?? null;
 
     // Build ordered waiting queue map for remaining non-dueling fighters
     const queueSlotMap = new Map<string, number>();
@@ -1409,7 +1406,7 @@ export class OrbitPlanets3D {
         if (this.eliminatedSet.has(u)) continue;
         if (
           this.battleStage !== 'align' &&
-          (u === champKey || u === challKey)
+          (u === leftKey || u === rightKey)
         ) {
           continue;
         }
@@ -1462,14 +1459,14 @@ export class OrbitPlanets3D {
       node.group.visible = true;
 
       let targetScaleMul = 1.0;
-      let isDuelChamp = false;
-      let isDuelChall = false;
+      let isDuelLeft = false;
+      let isDuelRight = false;
       let duelistHaloBoost = 1.0;
 
-      // 2. MIDNIGHT 1v1 BALL CLASH GAUNTLET POSITIONING
+      // 2. MIDNIGHT 1v1 BALL CLASH GAUNTLET POSITIONING (Sticky-Side Left vs Right!)
       if (isBattle && this.battleStage !== 'inactive') {
-        isDuelChamp = champKey !== null && node.username === champKey;
-        isDuelChall = challKey !== null && node.username === challKey;
+        isDuelLeft = leftKey !== null && node.username === leftKey;
+        isDuelRight = rightKey !== null && node.username === rightKey;
 
         if (this.battleStage === 'align') {
           const slot = queueSlotMap.get(node.username) ?? i;
@@ -1477,7 +1474,7 @@ export class OrbitPlanets3D {
           node.battlePos.lerp(this.tmpTargetPos, 1 - Math.exp(-5.5 * dt));
           this.tmpOrbitPos.copy(node.battlePos);
           targetScaleMul = this.isPortrait ? 1.15 : 1.05;
-        } else if (isDuelChamp || isDuelChall) {
+        } else if (isDuelLeft || isDuelRight) {
           const isFinal = Boolean(activeRound?.isFinal);
           const streak = this.winStreaks.get(node.username) ?? 0;
           const powerScale = Math.min(0.32, streak * 0.045);
@@ -1487,15 +1484,15 @@ export class OrbitPlanets3D {
             powerScale;
           duelistHaloBoost = isFinal ? 1.9 : 1.45;
 
-          const pad = isDuelChamp ? this.tmpLeftPad : this.tmpRightPad;
-          const sideSign = isDuelChamp ? -1 : 1;
+          const pad = isDuelLeft ? this.tmpLeftPad : this.tmpRightPad;
+          const sideSign = isDuelLeft ? -1 : 1;
 
           if (this.battleStage === 'duel') {
             const p = Math.min(
               1,
               this.battlePhaseElapsed / Math.max(0.05, this.battleTiming.duelDur)
             );
-            // Smooth arrival to Left/Right pad, then pull-back wind-up & crackling vibration!
+            // Surviving fighter stays planted on its winning side while incoming challenger swoops down into the opposite pad!
             this.tmpTargetPos.copy(pad);
             if (p > 0.52) {
               const chargeT = (p - 0.52) / 0.48;
@@ -1545,7 +1542,7 @@ export class OrbitPlanets3D {
             this.tmpOrbitPos.copy(node.battlePos);
             duelistHaloBoost *= 1.85;
           } else if (this.battleStage === 'aftermath') {
-            // Survivor power-up surge & smooth victorious recoil toward Left Champion Pad!
+            // Survivor rebounds cleanly back to its OWN winning side (Left OR Right!) with power-up surge!
             const p = Math.min(
               1,
               this.battlePhaseElapsed /
@@ -1553,7 +1550,9 @@ export class OrbitPlanets3D {
             );
             const targetAfter = activeRound?.isFinal
               ? this.tmpImpactPos
-              : this.tmpLeftPad;
+              : activeRound?.survivingSide === 'right'
+                ? this.tmpRightPad
+                : this.tmpLeftPad;
             node.battlePos.lerp(targetAfter, 1 - Math.exp(-7.5 * dt));
             this.tmpOrbitPos.copy(node.battlePos);
             // Radiant power-up pulse right after winning the clash!
@@ -1666,7 +1665,7 @@ export class OrbitPlanets3D {
       const haloMul =
         isWinner && isCrowned
           ? 6.2
-          : isDuelChamp || isDuelChall
+          : isDuelLeft || isDuelRight
             ? 4.6 * duelistHaloBoost
             : isHovered
               ? 5.2
@@ -1679,12 +1678,12 @@ export class OrbitPlanets3D {
       // Speed Trails (orbit trails normally, high-energy rush streaks during battle launch!)
       const showLaunchStreak =
         isBattle &&
-        (isDuelChamp || isDuelChall) &&
+        (isDuelLeft || isDuelRight) &&
         this.battleStage === 'launch';
 
       if (showLaunchStreak) {
         node.trailLine.visible = true;
-        const pad = isDuelChamp ? this.tmpLeftPad : this.tmpRightPad;
+        const pad = isDuelLeft ? this.tmpLeftPad : this.tmpRightPad;
         for (let s = 0; s < TRAIL_SEGMENTS; s++) {
           const frac = s / (TRAIL_SEGMENTS - 1);
           this.tmpTrailPos.copy(node.worldPos).lerp(pad, frac * 0.85);
@@ -1735,7 +1734,7 @@ export class OrbitPlanets3D {
         (isCrowned && isWinner) ||
         this.tmpViewPos.z >= this.tmpSunViewPos.z - 0.15;
 
-      const isActiveFighter = isDuelChamp || isDuelChall;
+      const isActiveFighter = isDuelLeft || isDuelRight;
       node.haloSprite.renderOrder = isActiveFighter
         ? 15
         : inFrontOfSun
@@ -1781,8 +1780,8 @@ export class OrbitPlanets3D {
     let allowedSet: Set<string> | null = null;
     if (isBattle) {
       allowedSet = new Set<string>();
-      if (champKey) allowedSet.add(champKey);
-      if (challKey) allowedSet.add(challKey);
+      if (leftKey) allowedSet.add(leftKey);
+      if (rightKey) allowedSet.add(rightKey);
       // During alignment (before first duel starts), show top few + local user pills briefly
       if (this.battleStage === 'align') {
         if (this.localUsername) allowedSet.add(this.localUsername);
@@ -1825,7 +1824,7 @@ export class OrbitPlanets3D {
 
       const isDuelist =
         isBattle &&
-        (node.username === champKey || node.username === challKey);
+        (node.username === leftKey || node.username === rightKey);
       const isCrownHero =
         node.username === this.winnerUsername && isCrowned;
       const isSpecial =

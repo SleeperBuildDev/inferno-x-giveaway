@@ -1,4 +1,4 @@
-import type { BattleRound, DrawResult, GiveawayEntry } from '../types/giveaway';
+import type { BattleRound, BattleSide, DrawResult, GiveawayEntry } from '../types/giveaway';
 
 // Standard FIPS 180-4 SHA-256 constants (fallback when Web Crypto is unavailable in insecure HTTP WebViews)
 const SHA256_K = new Uint32Array([
@@ -222,9 +222,15 @@ function createDeterministicRng(drawHash: string) {
 }
 
 /**
- * Builds the deterministic King-of-the-Hill 1v1 Ball Clash lineup and round sequence
+ * Builds the deterministic King-of-the-Hill 1v1 Ball Clash lineup and sticky-side round sequence
  * seeded exclusively from drawHash so every connected client watches the exact same clashes
- * culminate in the provably fair final winner.
+ * culminate in the provably fair 1/N final winner.
+ *
+ * - Keeps final winner selection 100% uniform 1/N from drawHash.
+ * - For n >= 4, places winner randomly in the late dramatic stretch so early rounds are chaotic
+ *   50/50 coin-flip brawls and no early winner sweeps 20 rounds straight.
+ * - Sticky-side arena physics: survivors remain on their winning side (left OR right) while the
+ *   next challenger drops into the opposite vacated side.
  */
 export function buildDeterministicBattle(
   sortedEligible: GiveawayEntry[],
@@ -240,50 +246,95 @@ export function buildDeterministicBattle(
   }
 
   const rng = createDeterministicRng(drawHash);
+  let lineup: GiveawayEntry[];
 
-  // 1. Deterministic Fisher-Yates shuffle into battleLineup (unbiased uniform order, zero spoilers)
-  const lineup = [...sortedEligible];
-  for (let i = n - 1; i > 0; i--) {
-    const j = rng.nextInt(i + 1);
-    const tmp = lineup[i];
-    lineup[i] = lineup[j];
-    lineup[j] = tmp;
+  if (n >= 4) {
+    // Shuffle the other n - 1 fighters uniformly, then place winner randomly in the late dramatic stretch
+    const others = sortedEligible.filter((e) => e.username !== winner.username);
+    for (let i = others.length - 1; i > 0; i--) {
+      const j = rng.nextInt(i + 1);
+      const tmp = others[i];
+      others[i] = others[j];
+      others[j] = tmp;
+    }
+    const lateMin = Math.max(1, n - Math.min(4, Math.ceil(n * 0.25)));
+    const winnerSlot = lateMin + rng.nextInt(n - lateMin);
+    lineup = [...others.slice(0, winnerSlot), winner, ...others.slice(winnerSlot)];
+  } else {
+    // Small pools (n = 2 or 3): uniform Fisher-Yates shuffle across all slots
+    lineup = [...sortedEligible];
+    for (let i = n - 1; i > 0; i--) {
+      const j = rng.nextInt(i + 1);
+      const tmp = lineup[i];
+      lineup[i] = lineup[j];
+      lineup[j] = tmp;
+    }
   }
 
-  // 2. King-of-the-Hill 1v1 rounds: lineup[0] starts as champion, facing lineup[1..n-1]
+  // Sticky-side 1v1 rounds: survivor stays on their winning side, next challenger fills opposite side
   const totalRounds = n - 1;
   const battleRounds: BattleRound[] = [];
+
+  let leftFighter = lineup[0];
+  let rightFighter = lineup[1];
   let champion = lineup[0];
+  let incomingSide: BattleSide = 'right';
+  let prevSurvivorUsername: string | null = null;
+  let prevStreak = 0;
 
   for (let roundIndex = 0; roundIndex < totalRounds; roundIndex++) {
     const challenger = lineup[roundIndex + 1];
     let survivor: GiveawayEntry;
     let eliminated: GiveawayEntry;
 
-    if (champion.username === winner.username) {
-      survivor = champion;
-      eliminated = challenger;
-    } else if (challenger.username === winner.username) {
-      survivor = challenger;
-      eliminated = champion;
+    if (leftFighter.username === winner.username) {
+      survivor = leftFighter;
+      eliminated = rightFighter;
+    } else if (rightFighter.username === winner.username) {
+      survivor = rightFighter;
+      eliminated = leftFighter;
     } else {
-      const challengerWins = rng.nextInt(2) === 1;
-      survivor = challengerWins ? challenger : champion;
-      eliminated = challengerWins ? champion : challenger;
+      const rightWins = rng.nextInt(2) === 1;
+      survivor = rightWins ? rightFighter : leftFighter;
+      eliminated = rightWins ? leftFighter : rightFighter;
     }
+
+    const survivingSide: BattleSide =
+      survivor.username === leftFighter.username ? 'left' : 'right';
+    const survivorStreak =
+      survivor.username === prevSurvivorUsername ? prevStreak + 1 : 1;
 
     battleRounds.push({
       roundIndex,
       totalRounds,
       champion,
       challenger,
+      leftFighter,
+      rightFighter,
       survivor,
       eliminated,
+      survivingSide,
+      incomingSide,
+      survivorStreak,
       remainingAfter: n - (roundIndex + 1),
       isFinal: roundIndex === totalRounds - 1,
     });
 
-    champion = survivor;
+    if (roundIndex + 1 < totalRounds) {
+      prevSurvivorUsername = survivor.username;
+      prevStreak = survivorStreak;
+      champion = survivor;
+      const nextChallenger = lineup[roundIndex + 2];
+      if (survivingSide === 'left') {
+        leftFighter = survivor;
+        rightFighter = nextChallenger;
+        incomingSide = 'right';
+      } else {
+        rightFighter = survivor;
+        leftFighter = nextChallenger;
+        incomingSide = 'left';
+      }
+    }
   }
 
   return { battleLineup: lineup, battleRounds };
